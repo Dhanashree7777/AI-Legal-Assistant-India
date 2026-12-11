@@ -88,52 +88,86 @@ def delete_all_items() -> dict:
     return {"message": "All items have been deleted from the database"}
 
 
+
 # ---------------------------------------------------------
 # Document Upload & Ingestion Endpoint
 # ---------------------------------------------------------
-MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB
+
+MAX_FILE_SIZE = 10 * 1024 * 1024  # 10 MB
+
 @app.post("/upload-document")
 async def upload_document(file: UploadFile = File(...)):
-    if not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Only PDF files are allowed.")
-    content = await file.read()
-    if len(content) > MAX_FILE_SIZE: 
-        raise HTTPException(status_code= 413, detail="File size exceeds the maximum limit of 10MB.")
-    if not content.startswith(b"%PDF-"):
-        raise HTTPException(status_code=400, detail="Uploaded file is not a valid PDF.")
-    safe_name = f"{uuid4().hex}.pdf"
-    os.makedirs("./data/uploads", exist_ok=True)
-    file_path = os.path.join("./data/uploads", safe_name)
-    with open(file_path, "wb") as f: f.write(content)
-    result = rag_service.process_and_create_embeddings(file_path)
-    return result
-    try:           
-        os.makedirs("./data", exist_ok=True)
-        file_path = os.path.join("./data", file.filename)
 
-        # Save incoming file to local disk
-        with open(file_path, "wb") as buffer:
-            shutil.copyfileobj(file.file, buffer)
+    try:
+        # Validate filename
+        if not file.filename or not file.filename.lower().endswith(".pdf"):
+            raise HTTPException(
+                status_code=400,
+                detail="Only PDF files are allowed."
+            )
 
-        # Process and embed into FAISS vector database
-        result = rag_service.process_and_create_embeddings(file_path)
+        # Read uploaded file
+        content = await file.read()
+
+        # Validate file size
+        if len(content) > MAX_FILE_SIZE:
+            raise HTTPException(
+                status_code=413,
+                detail="File size exceeds 10 MB."
+            )
+
+        # Validate PDF format
+        if not content.startswith(b"%PDF-"):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid PDF file."
+            )
+
+        # Create upload directory
+        project_root = Path(__file__).resolve().parents[1]
+        upload_dir = project_root / "data" / "uploads"
+        upload_dir.mkdir(parents=True, exist_ok=True)
+
+        # Generate unique filename
+        safe_name = f"{uuid4().hex}.pdf"
+        file_path = upload_dir / safe_name
+
+        # Save uploaded PDF
+        with open(file_path, "wb") as f:
+            f.write(content)
+
+        # Ingest document into FAISS
+        result = rag_service.process_and_create_embeddings(
+            str(file_path)
+        )
 
         if result.get("status") == "success":
             return {
                 "status": "success",
-                "message": f"Successfully ingested {file.filename} ({result.get('total_chunks')} chunks added)."
-            }
-        else:
-            return {
-                "status": "error",
-                "message": result.get("message", "Document ingestion failed.")
+                "message": (
+                    f"Successfully ingested {file.filename}. "
+                    f"{result['total_chunks']} chunks added."
+                ),
+                "filename": file.filename,
+                "total_chunks": result["total_chunks"]
             }
 
-    except Exception as e:
         return {
             "status": "error",
-            "message": str(e)
+            "message": result.get(
+                "message",
+                "Document ingestion failed."
+            )
         }
+
+    except HTTPException:
+        raise
+
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Document ingestion failed: {str(e)}"
+        )
 
 
 # ---------------------------------------------------------
